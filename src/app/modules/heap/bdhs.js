@@ -9,11 +9,12 @@ import DebuggerStateMachine from "#src/app/debugger-state-machine.js";
 //                      (1-based, document-relative, like hooks). The scan
 //                      starts from the paused frame.
 class BDHSExecutor extends DebuggerStateMachine{
-  constructor(dbg, toleranceWin, searchFn, events, arm = { type: "click" }) {
+  constructor(dbg, toleranceWin, searchFn, events, arm = { type: "click" }, neutralizeDebugger = false) {
     super(dbg);
     this.searchFn = searchFn;
     this.events = events;
     this.arm = arm;
+    this.neutralizeDebugger = neutralizeDebugger;
     this.state = null;
     this.startTime = null;
     this.maxSteps = 5000;
@@ -183,12 +184,39 @@ class BDHSExecutor extends DebuggerStateMachine{
     // this.withLock(async () => {
       this.stepPending = false;
       if (this.clearingStep) {
+        // Capture and clear before the await: a second pause (e.g. an anti-debug
+        // trap firing during clearPendingStep) can re-enter here while resume()
+        // is in flight, and must not call an already-resolved/nulled callback.
+        const done = this.clearingStep;
+        this.clearingStep = null;
         await this.dbg.resume();
-        this.clearingStep();
+        done();
         return;
       }
       if (this.state === this.states.aborted) {
         return;
+      }
+      // While scanning, ignore stray pauses that are not ours: anti-debug
+      // `debugger` traps fire on their own task (setInterval) from fresh
+      // anonymous (eval'd) scripts. Such a pause is neither our stepOut landing
+      // (reason "step") nor our breakpoint, and its top frame has no URL.
+      // Resume it without counting it as a scan step, so it can't corrupt the
+      // scan's stack/steps (which otherwise stalls in a step/ambiguous loop).
+      if (this.state !== this.states.armed) {
+        const sid = event.callFrames[0]?.location?.scriptId;
+        // URL-less scripts (eval / new Function) are exposed with a synthetic
+        // "scriptId://<id>" URL, so getScriptUrl is truthy for them: treat that
+        // prefix as anonymous too, otherwise the anti-debug traps below slip
+        // through and get pushed as scan steps (noise frames in the result).
+        const url = sid ? this.dbg.getScriptUrl(sid) : null;
+        const inAnonymous = !url || url.startsWith("scriptId://");
+        const ourStep = event.reason === "step";
+        const ourBreakpoint = this.breakpointId && (event.hitBreakpoints || []).includes(this.breakpointId);
+        if (inAnonymous && !ourStep && !ourBreakpoint) {
+          this.stepPending = true;
+          await this.dbg.resume();
+          return;
+        }
       }
       let searchResult;
       const curFrame = event.callFrames[0];
@@ -291,6 +319,9 @@ class BDHSExecutor extends DebuggerStateMachine{
   // Installs what makes the first pause happen. Returns the data sent with
   // the "armed" event.
   installArm = async () => {
+    if (this.neutralizeDebugger) {
+      await this.dbg.setSkipAnonymousScripts(true);
+    }
     if (this.arm.type === "breakpoint") {
       const { file, line, col = 1, condition } = this.arm;
       const { breakpointId, locations } = await this.dbg.setBreakpointByUrlWithLocations(
@@ -310,6 +341,9 @@ class BDHSExecutor extends DebuggerStateMachine{
   };
 
   disarm = async () => {
+    if (this.neutralizeDebugger) {
+      try { await this.dbg.setSkipAnonymousScripts(false); } catch { /* debugger may be gone */ }
+    }
     if (this.arm.type === "breakpoint") {
       if (this.armBreakpointId !== null) {
         const id = this.armBreakpointId;

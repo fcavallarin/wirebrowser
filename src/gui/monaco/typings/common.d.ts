@@ -24,10 +24,10 @@ declare global {
         useRegexp?: boolean;
 
         /**
-         * Enables exact matching.
-         * Default value at runtime is `true`.
+         * Enables exact (whole-value) matching instead of substring matching.
+         * Default value at runtime is `false` (substring match).
          */
-        exactMatch?: boolean; // default true at runtime
+        exactMatch?: boolean; // default false at runtime
       }
 
       /**

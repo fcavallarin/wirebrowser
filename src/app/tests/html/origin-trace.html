@@ -101,6 +101,17 @@
     if (new URLSearchParams(location.search).get("trap")) {
       setInterval(() => { debugger; }, 100);
     }
+
+    // Optional anti-debug trap (?debugtrap=1) modelled on javascript-obfuscator:
+    // a FRESH anonymous `Function("debugger...")` built and called every tick
+    // (new URL-less script each time). A no-op with no inspector; with a
+    // debugger attached it floods pauses and freezes the page -- unless the
+    // anonymous scripts are blackboxed (skipAnonymous).
+    if (new URLSearchParams(location.search).get("debugtrap")) {
+      setInterval(() => {
+        try { (new Function("debugger;".repeat(50)))(); } catch (e) {}
+      }, 10);
+    }
   </script>
 </body>
 </html>

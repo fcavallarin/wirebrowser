@@ -164,7 +164,8 @@ class Heap extends BaseModule {
           }
         },
       },
-      arm
+      arm,
+      params.neutralizeDebugger === true
     );
     try {
       await this.activeBDHS.start();

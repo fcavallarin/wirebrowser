@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, cloneElement } from "react";
-import { Button, Tabs, InputNumber, Input, Select, Modal, Dropdown, Form as AntForm } from "antd";
+import { Button, Tabs, InputNumber, Input, Select, Modal, Dropdown, Checkbox, Form as AntForm } from "antd";
 import { useApiEvent, useEvent } from "@/hooks/useEvents";
 import { Panel, PanelGroup, PanelResizeHandle } from "@/components/panels";
 import LogViewer from "@/components/log-viewer";
@@ -476,6 +476,7 @@ const OriginTraceTab = ({ onAddHelpTab, formValues }) => {
                   toleranceWinAfter: 10,
                   armType: "click",
                   bpCol: 1,
+                  neutralizeDebugger: true,
                   ...(formValues || {})
                 }}>
                 <Form.Item
@@ -490,6 +491,14 @@ const OriginTraceTab = ({ onAddHelpTab, formValues }) => {
                     { value: "click", label: "Next click" },
                     { value: "breakpoint", label: "Breakpoint" },
                   ]} />
+                </Form.Item>
+                <Form.Item
+                  name="neutralizeDebugger"
+                  valuePropName="checked"
+                  className="-mt-2"
+                  tooltip="Blackbox anonymous (eval'd) scripts while armed so anti-debug `debugger` traps don't pause the page. Keeps the page clickable on pages with debugger-based anti-debug. The app's own code stays traceable."
+                >
+                  <Checkbox>Neutralize debugger traps</Checkbox>
                 </Form.Item>
                 {armType === "breakpoint" && <>
                   <Form.Item label="File (script URL)" name="bpFile">

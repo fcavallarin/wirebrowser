@@ -7,7 +7,7 @@ import { quote as quoteBash, parse as parseBash } from "shell-quote";
 export const INTERNAL_SOURCE_URL = "wirebrowser-internal";
 export const tagInternalSource = (code) => `${code}\n//# sourceURL=${INTERNAL_SOURCE_URL}\n`;
 
-export const textMatches = (text, pattern, { matchCase, useRegexp, exactMatch = true }) => {
+export const textMatches = (text, pattern, { matchCase, useRegexp, exactMatch = false }) => {
   if (!useRegexp) {
     if (!matchCase) {
       pattern = pattern.toLowerCase();
