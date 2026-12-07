@@ -56,7 +56,7 @@ const HookModal = ({ open, formValues, onClose, onFinish, includePageId, pageId 
       `  ${handleResult}`,
       ");",
       "",
-      `await WB.Node.Instrumentation.startHooks(${pageId || values.pageId});`
+      `await WB.Node.Instrumentation.startHooks(${pageId || values.pageId}${values.armOnLoad ? ", { armOnLoad: true }" : ""});`
     ];
     return code.join("\n");
   }

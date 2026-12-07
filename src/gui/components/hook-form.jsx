@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Form, Select, Input, InputNumber } from "antd";
+import { Form, Select, Input, InputNumber, Checkbox } from "antd";
 import CodeEditor from "@/components/code-editor";
 import { useGlobal } from "@/global-context";
 import PageSelector from "@/components/page-selector";
@@ -47,6 +47,7 @@ const HookForm = ({ form, formValues, includePageId = true }) => {
       initialValues={{
         handlers: handlersTpl,
         handleResult: `async (result, logger) => {\n  if (result.phase === "enter") {\n    \n  } \n}`,
+        armOnLoad: false,
         ...(includePageId ? { pageId } : {}),
         ...(formValues || {})
       }}>
@@ -113,6 +114,17 @@ const HookForm = ({ form, formValues, includePageId = true }) => {
               </Form.Item>
             </Panel>
           </PanelGroup>
+        </div>
+
+        <div className="flex mt-4">
+          <Form.Item
+            name="armOnLoad"
+            valuePropName="checked"
+            className="!mb-0"
+            tooltip="Install hooks before the target script runs and re-arm on every (re)load. Needed to catch code that only runs once at page/module init (one-shot decoders, license/domain checks, anti-debug installers). Pair with a reload or navigation."
+          >
+            <Checkbox>Arm on load (install before script runs, re-arm on reload)</Checkbox>
+          </Form.Item>
         </div>
 
         {includePageId && (
