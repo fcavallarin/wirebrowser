@@ -94,6 +94,13 @@
     asyncBtn.__reactProps$wbtest = { onClick: handleAsyncBuy };
     asyncBtn.addEventListener("click", dispatchToHandler);
     document.body.appendChild(asyncBtn);
+
+    // Optional anti-debug-style trap (enabled with ?trap=1): a `debugger` on an
+    // interval. Used to test that a click-armed BDHS ignores non-click pauses
+    // and only starts on a real DOM click. Appended last to keep line numbers.
+    if (new URLSearchParams(location.search).get("trap")) {
+      setInterval(() => { debugger; }, 100);
+    }
   </script>
 </body>
 </html>

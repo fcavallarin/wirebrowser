@@ -265,6 +265,17 @@ class BDHSExecutor extends DebuggerStateMachine{
       return true;
     }
 
+    // click arm: only a real DOM click event may start the scan. Any other
+    // pause while armed (e.g. a `debugger` statement from anti-debug code) is
+    // ignored so we stay armed and keep waiting for the click. The DOM click
+    // breakpoint pauses with reason "EventListener"; a `debugger` statement
+    // pauses with reason "other".
+    if (event.reason !== "EventListener") {
+      this.step--;
+      await this.dbg.resume();
+      return false;
+    }
+
     this.emit("started", {});
     this.state = this.states.idle;
     await this.disarm();

@@ -266,6 +266,31 @@ const tokenSearch = (id) => ({
     assert(heapModule.activeBDHS, "==", null);
   });
 
+  // A click-armed scan must only start on a real DOM click. With an anti-debug
+  // `debugger` firing on an interval (?trap=1), the scan must ignore those
+  // pauses and stay armed until the click, then find handleBuy.
+  await test("testRunBDHSClickArmIgnoresDebugger", async () => {
+    await page.goto(`${BASE}/origin-trace.html?id=71&trap=1`, { waitUntil: "networkidle0" });
+    await page.waitForSelector("#buy", { timeout: 5000 });
+    const res = await heapModule.runBDHS(
+      { pageId: "1", ...tokenSearch(71) },
+      {
+        // Wait first so the `debugger` trap fires several times while armed,
+        // then click: only the click must start the scan.
+        trigger: async () => { await sleep(600); await page.click("#buy"); },
+        timeoutMs: 30000
+      }
+    );
+    if (res.status !== "found") {
+      console.log(JSON.stringify(res, null, 2));
+    }
+    assert(res.status, "==", "found");
+    assert(res.started, "==", true);
+    assert(res.results.some(r => r.functionName === "handleBuy"), "==", true);
+    assert(heapModule.activeBDHS, "==", null);
+    assert(pageEntry.debugger.isEnabled, "==", false);
+  });
+
   await test("testStartBDHSUIWiring", async () => {
     await page.goto(`${BASE}/origin-trace.html?id=33`, { waitUntil: "networkidle0" });
     await page.waitForSelector("#buy", { timeout: 5000 });
