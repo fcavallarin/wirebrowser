@@ -320,6 +320,9 @@ export const registerTools = (server, ctx) => {
       describeHookApi(),
       `\`at\` handlers (${HOOK_SPEC.atHandler.name}) run at a 'line:col' inside the function.`,
       "Without col, a hook targets the function declared on that line.",
+      "With armOnLoad, hooks are installed before the target script runs and re-armed on every",
+      "(re)load, so code that only runs once at page/module init is caught: set armOnLoad and use a",
+      "trigger that reloads or navigates the page (e.g. evaluate `location.reload()`).",
       "The call returns when minResults hook results arrived or after timeoutMs.",
     ].join(" "),
     inputSchema: {
@@ -329,8 +332,18 @@ export const registerTools = (server, ctx) => {
       timeoutMs: z.number().int().min(100).max(120000).default(10000),
       minResults: z.number().int().min(1).default(1),
       maxEvents: z.number().int().min(1).max(1000).default(100),
+      // Some MCP clients serialize booleans as the strings "true"/"false";
+      // accept both so the flag is not rejected on input validation.
+      armOnLoad: z.preprocess(
+        (v) => (v === "true" ? true : v === "false" ? false : v),
+        z.boolean()
+      ).default(false).describe(
+        "Install hooks before the target script executes and re-arm on every (re)load (via a " +
+        "beforeScriptExecution instrumentation breakpoint). Use with a trigger that reloads/navigates " +
+        "to capture init-time code (one-shot decoders, license/domain checks, anti-debug installers)."
+      ),
     },
-  }, async ({ pageId, hooks, trigger, timeoutMs, minResults, maxEvents }) => {
+  }, async ({ pageId, hooks, trigger, timeoutMs, minResults, maxEvents, armOnLoad }) => {
     const { page } = getPage(pageId);
     const dbgModule = getModule("debugger");
     const buffer = new HookEventBuffer({ maxEvents });
@@ -349,7 +362,7 @@ export const registerTools = (server, ctx) => {
     }
 
     // startHooks validates the hooks and cleans up after itself on failure
-    await dbgModule.startHooks(pageId, buffer.events);
+    await dbgModule.startHooks(pageId, buffer.events, { armOnLoad });
 
     let timedOut = true;
     let triggerError;
@@ -415,9 +428,16 @@ export const registerTools = (server, ctx) => {
       hooks: hooksSchema,
       description: z.string().optional().describe("What the hooks do; written as a comment at the top"),
       overwrite: z.boolean().default(false),
+      armOnLoad: z.preprocess(
+        (v) => (v === "true" ? true : v === "false" ? false : v),
+        z.boolean()
+      ).default(false).describe(
+        "Generate the script so it arms before the target script runs and re-arms on every (re)load " +
+        "(startHooks(pageId, { armOnLoad: true })), to catch init-time code."
+      ),
     },
-  }, async ({ name, pageId, hooks, description, overwrite }) => {
-    const content = generateHookScript({ hooks, pageId, description });
+  }, async ({ name, pageId, hooks, description, overwrite, armOnLoad }) => {
+    const content = generateHookScript({ hooks, pageId, description, armOnLoad });
     const file = await getModule("automation").saveNodeScript(name, content, { overwrite });
     return jsonResult({
       saved: file.name,

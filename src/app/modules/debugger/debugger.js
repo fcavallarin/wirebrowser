@@ -119,7 +119,7 @@ class Debugger extends BaseModule {
     this.liveHooks.push({ location, handlers, handleResult });
   }
 
-  startHooks = async (pageId, events) => {
+  startHooks = async (pageId, events, options = {}) => {
     // if (this.activeLiveHooksManager !== null) {
     //   throw new Error(`Multiple live hook sessions are not supported`);
     // }
@@ -132,6 +132,9 @@ class Debugger extends BaseModule {
       throw new Error(`Debugger is already in use`);
     }
     const manager = new HooksManager(dbg, events);
+    if (options.armOnLoad) {
+      manager.armOnLoad = true;
+    }
     try {
       for (const hook of this.liveHooks) {
         manager.addHook(hook);

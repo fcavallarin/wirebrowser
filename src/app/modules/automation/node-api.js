@@ -103,12 +103,12 @@ export class NodeInstrumentationAPI {
     );
   }
 
-  startHooks = async (pageId) => {
+  startHooks = async (pageId, options = {}) => {
     await this._modulesManager.getModule("debugger").startHooks(pageId, {
       warn: (event) => this._logger("warn", event.message),
       error: (event) => this._logger("error", event.message),
       log: (event) => this._logger("log", event.message)
-    });
+    }, options);
   }
 
   stopHooks = async () => {

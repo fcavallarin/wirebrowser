@@ -139,6 +139,12 @@ class HooksManager extends DebuggerStateMachine {
     this.state = this.states.idle;
     this.step = 0;
     this.continuationPoints = [];
+    // When true, hooks are (re)installed on the target script right before it
+    // executes, via a "beforeScriptExecution" instrumentation breakpoint.
+    this.armOnLoad = false;
+    this.instrumentationEnabled = false;
+    // de-dupes arming: key is `${hookId}:${scriptId}`
+    this.armedKeys = new Set();
   }
 
   onError = (e) => {
@@ -421,6 +427,22 @@ class HooksManager extends DebuggerStateMachine {
   }
 
   onPaused = async (event) => {
+    // arm-on-load: the VM paused right before a script runs. If it is one of
+    // our target files, install its hooks now (before its first statement),
+    // then let it run. This also fires again on every reload -> re-arm.
+    if (event.reason === "instrumentation") {
+      const sid = event.data?.scriptId;
+      if (sid) {
+        try {
+          await this.armForScript(sid);
+        } catch (e) {
+          this.emit("error", { message: `arm-on-load: ${e.message}` });
+        }
+      }
+      await this.dbg.resume();
+      return;
+    }
+
     this.step++;
     const curFrame = event.callFrames[0];
     let hookPoint;
@@ -635,6 +657,110 @@ class HooksManager extends DebuggerStateMachine {
     return `${hook.file}:${hook.line}${hook.col !== undefined ? `:${hook.col}` : ""}`;
   };
 
+  // Installs the breakpoints of a single hook on a concrete (already parsed)
+  // script id. Idempotent per (hook, script) thanks to `armedKeys`.
+  armHookOnScript = async (h, sid) => {
+    const key = `${h.id}:${sid}`;
+    if (this.armedKeys.has(key)) {
+      return;
+    }
+    const source = await this.dbg.getScriptSource(sid);
+    const { line, col } = this.resolveHookLocation(sid, source, h);
+    const srcLoc = this.dbg.toSourceLocation(sid, line, col);
+    const fnNode = findFunctionNodeAt(source, srcLoc.line, srcLoc.col);
+    if (!fnNode) {
+      throw new Error(`File '${h.file}':${line}:${col}: no function at this location`);
+    }
+    const functionSource = source.slice(fnNode.start, fnNode.end);
+    const bpLocations = await this.dbg.getPossibleBreakpointsOnFunction(sid, line - 1, col - 1);
+    if (bpLocations.length === 0) {
+      throw new Error(`File '${h.file}':${line}:${col} function not found`);
+    }
+    // CDP restricts breakpoints to the function enclosing the position:
+    // make sure it is the function we expect, never hook a different one.
+    const firstBp = this.dbg.toSourceLocation(sid, bpLocations[0].lineNumber + 1, bpLocations[0].columnNumber + 1);
+    if (!nodeContains(fnNode, firstBp.line, firstBp.col)) {
+      throw new Error(
+        `File '${h.file}':${line}:${col}: the location does not resolve to the expected function`
+      );
+    }
+    h.col = col;
+    this.armedKeys.add(key);
+    let isEntryPoint = true;
+    for (const bpl of bpLocations) {
+      let callback;
+      let phase;
+      if (isEntryPoint) {
+        callback = h.onEnter;
+        phase = "enter";
+        isEntryPoint = false;
+        if (!callback) {
+          continue;
+        }
+      } else {
+        if (bpl.type !== 'return') {
+          continue;
+        }
+        callback = h.onLeave;
+        phase = "leave";
+        if (!callback) {
+          continue;
+        }
+      }
+
+      const breakpointId = await this.dbg.setBreakpoint(sid, bpl.lineNumber, bpl.columnNumber);
+      this.activeHookPoints.set(breakpointId, {
+        callback,
+        location: this.getHookLocation(h),
+        hookId: h.id,
+        phase,
+        breakpointId,
+        handleResult: h.handleResult,
+        onReturnFollowed: h.onReturnFollowed,
+        onStep: h.onStep,
+        functionSource
+      });
+
+      this.emit("log", {
+        message: `Hook ${this.getHookLocation(h)} activated at line ${bpl.lineNumber + 1}, col ${bpl.columnNumber + 1}`
+      });
+    }
+
+    for (const atLocation of h.atLocations) {
+      const [line, col] = atLocation.location.split(":");
+      const breakpointId = await this.dbg.setBreakpoint(sid, Number(line) - 1, Number(col) - 1);
+      this.activeHookPoints.set(breakpointId, {
+        callback: atLocation.onHit,
+        location: `${h.file}:${atLocation.location}`,
+        hookId: h.id,
+        phase: "hit",
+        breakpointId,
+        handleResult: h.handleResult,
+        onReturnFollowed: h.onReturnFollowed,
+        onStep: h.onStep,
+        functionSource
+      });
+      this.emit("log", {
+        message: `Hook ${this.getHookLocation(h)} activated at line ${line}, col ${col}`
+      });
+    }
+  };
+
+  // Arms every registered hook whose file matches the url of `sid`. Called at
+  // start() for already-parsed scripts, and from the beforeScriptExecution
+  // instrumentation pause for each script about to run (so it re-arms on load).
+  armForScript = async (sid) => {
+    const url = this.dbg.getScriptUrl(sid);
+    if (!url) {
+      return;
+    }
+    for (const h of this.registeredHooks.values()) {
+      if (h.file === url) {
+        await this.armHookOnScript(h, sid);
+      }
+    }
+  };
+
   start = async () => {
     if (this.state !== this.states.idle) {
       throw new Error("Hooks already running");
@@ -644,90 +770,29 @@ class HooksManager extends DebuggerStateMachine {
     this.state = this.states.running;
     await this.dbg.enable();
     await this.dbg.setAsyncCallStackDepth(32);
+
+    if (this.armOnLoad) {
+      // Pause before each script runs so hooks land before init-time code,
+      // and re-arm automatically on every (re)load. Scripts already parsed are
+      // armed now so the session is usable without waiting for a reload.
+      await this.dbg.setBeforeScriptExecutionBreakpoint(true);
+      this.instrumentationEnabled = true;
+      for (const h of this.registeredHooks.values()) {
+        const sid = this.dbg.getScriptId(h.file);
+        if (sid) {
+          await this.armHookOnScript(h, sid);
+        }
+      }
+      this.emit("log", { message: `Hooks armed (arm-on-load: will (re)arm before ${this.registeredHooks.size} target script(s) run)` });
+      return;
+    }
+
     for (const h of this.registeredHooks.values()) {
       const sid = this.dbg.getScriptId(h.file);
       if (!sid) {
         throw new Error(`File '${h.file}': script not parsed`);
       }
-      const source = await this.dbg.getScriptSource(sid);
-      const { line, col } = this.resolveHookLocation(sid, source, h);
-      const srcLoc = this.dbg.toSourceLocation(sid, line, col);
-      const fnNode = findFunctionNodeAt(source, srcLoc.line, srcLoc.col);
-      if (!fnNode) {
-        throw new Error(`File '${h.file}':${line}:${col}: no function at this location`);
-      }
-      const functionSource = source.slice(fnNode.start, fnNode.end);
-      const bpLocations = await this.dbg.getPossibleBreakpointsOnFunction(sid, line - 1, col - 1);
-      if (bpLocations.length === 0) {
-        throw new Error(`File '${h.file}':${line}:${col} function not found`);
-      }
-      // CDP restricts breakpoints to the function enclosing the position:
-      // make sure it is the function we expect, never hook a different one.
-      const firstBp = this.dbg.toSourceLocation(sid, bpLocations[0].lineNumber + 1, bpLocations[0].columnNumber + 1);
-      if (!nodeContains(fnNode, firstBp.line, firstBp.col)) {
-        throw new Error(
-          `File '${h.file}':${line}:${col}: the location does not resolve to the expected function`
-        );
-      }
-      h.col = col;
-      let isEntryPoint = true;
-      for (const bpl of bpLocations) {
-        let callback;
-        let phase;
-        if (isEntryPoint) {
-          callback = h.onEnter;
-          phase = "enter";
-          isEntryPoint = false;
-          if (!callback) {
-            continue;
-          }
-        } else {
-          if (bpl.type !== 'return') {
-            continue;
-          }
-          callback = h.onLeave;
-          phase = "leave";
-          if (!callback) {
-            continue;
-          }
-        }
-
-        const breakpointId = await this.dbg.setBreakpoint(sid, bpl.lineNumber, bpl.columnNumber);
-        this.activeHookPoints.set(breakpointId, {
-          callback,
-          location: this.getHookLocation(h),
-          hookId: h.id,
-          phase,
-          breakpointId,
-          handleResult: h.handleResult,
-          onReturnFollowed: h.onReturnFollowed,
-          onStep: h.onStep,
-          functionSource
-        });
-
-        this.emit("log", {
-          message: `Hook ${this.getHookLocation(h)} activated at line ${bpl.lineNumber + 1}, col ${bpl.columnNumber + 1}`
-        });
-      }
-
-      for (const atLocation of h.atLocations) {
-        const [line, col] = atLocation.location.split(":");
-        const breakpointId = await this.dbg.setBreakpoint(sid, Number(line) - 1, Number(col) - 1);
-        this.activeHookPoints.set(breakpointId, {
-          callback: atLocation.onHit,
-          location: `${h.file}:${atLocation.location}`,
-          hookId: h.id,
-          phase: "hit",
-          breakpointId,
-          handleResult: h.handleResult,
-          onReturnFollowed: h.onReturnFollowed,
-          onStep: h.onStep,
-          functionSource
-        });
-        this.emit("log", {
-          message: `Hook ${this.getHookLocation(h)} activated at line ${line}, col ${col}`
-        });
-      }
+      await this.armHookOnScript(h, sid);
     }
 
     this.emit("log", { message: `Hooks armed` });
@@ -783,8 +848,15 @@ class HooksManager extends DebuggerStateMachine {
   }
 
   stop = async () => {
+    if (this.instrumentationEnabled) {
+      try {
+        await this.dbg.setBeforeScriptExecutionBreakpoint(false);
+      } catch { /* debugger may already be gone */ }
+    }
     for (const [k, v] of this.activeHookPoints) {
-      await this.dbg.removeBreakpoint(k);
+      try {
+        await this.dbg.removeBreakpoint(k);
+      } catch { /* breakpoints on reloaded (dead) scripts may already be gone */ }
     }
     await this.dbg.disable();
     this.init();

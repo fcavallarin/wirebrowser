@@ -27,7 +27,7 @@ const formatLocation = ({ file, line, col }) => {
   return `{ file: ${JSON.stringify(file)}, line: ${line}${col !== undefined ? `, col: ${col}` : ""} }`;
 };
 
-export const generateHookScript = ({ hooks, pageId, description }) => {
+export const generateHookScript = ({ hooks, pageId, description, armOnLoad }) => {
   const out = [];
   if (description) {
     out.push(...description.trim().split("\n").map(l => `// ${l}`), "");
@@ -59,7 +59,12 @@ export const generateHookScript = ({ hooks, pageId, description }) => {
       ""
     );
   }
-  out.push("await WB.Node.Instrumentation.startHooks(pageId);", "");
+  out.push(
+    armOnLoad
+      ? "await WB.Node.Instrumentation.startHooks(pageId, { armOnLoad: true });"
+      : "await WB.Node.Instrumentation.startHooks(pageId);",
+    ""
+  );
   const script = out.join("\n");
 
   // Node Scripts run as the body of an async function
