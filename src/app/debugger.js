@@ -116,6 +116,7 @@ class Debugger {
     await this.client.send("Debugger.disable");
     this.parsedScripts = new Map();
     this.scriptSources = new Map();
+    this.skipAnonymousScripts = false;
     this.isEnabled = false;
     if (this.onEnableChange) {
       this.onEnableChange(this.isEnabled);
@@ -200,6 +201,15 @@ class Debugger {
     await this.client.send("Debugger.removeBreakpoint", {
       breakpointId
     });
+  }
+
+  setSkipAnonymousScripts = async (enabled) => {
+    this.skipAnonymousScripts = enabled;
+    if (this._applyBlackboxPatterns) {
+      await this._applyBlackboxPatterns();
+    } else {
+      await this.client.send("Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: enabled });
+    }
   }
 
   setVariableValue = async (callFrameId, scopeNumber, name, value) => {
@@ -349,13 +359,24 @@ class Debugger {
       manualRemove = []
     } = options;
 
+    const self = this;
+    if (self.skipAnonymousScripts === undefined) {
+      self.skipAnonymousScripts = false;
+    }
     const fileLevelPatterns = new Set();
 
     async function applyBlackboxPatterns() {
       await client.send("Debugger.setBlackboxPatterns", {
-        patterns: Array.from(fileLevelPatterns)
+        patterns: Array.from(fileLevelPatterns),
+        // Blackbox all anonymous (eval / new Function, URL-less) scripts when
+        // requested: V8 skips their `debugger` statements. Defeats anti-debug
+        // traps that spam `debugger` from freshly built Function() scripts,
+        // without touching the app's own (URL'd) code. Re-applied here on every
+        // scriptParsed, so the flag survives the blackboxer's own updates.
+        skipAnonymous: self.skipAnonymousScripts
       });
     }
+    self._applyBlackboxPatterns = applyBlackboxPatterns;
 
     client.on("Debugger.scriptParsed", async (script) => {
       const url = script.url;

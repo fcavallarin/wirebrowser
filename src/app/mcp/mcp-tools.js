@@ -604,8 +604,15 @@ export const registerTools = (server, ctx) => {
       timeoutMs: z.number().int().min(1000).max(300000).default(60000),
       stepsBefore: z.number().int().min(0).max(50).default(6),
       stepsAfter: z.number().int().min(0).max(50).default(15),
+      neutralizeDebugger: z.preprocess(
+        (v) => (v === "true" ? true : v === "false" ? false : v),
+        z.boolean()
+      ).default(false).describe(
+        "Blackbox anonymous (eval'd) scripts while armed so anti-debug `debugger` traps do not pause " +
+        "the page. Use on pages with debugger-based anti-debug so the scan can arm without freezing."
+      ),
     },
-  }, async ({ pageId, propertySearch, valueSearch, classSearch, startAt, trigger, timeoutMs, stepsBefore, stepsAfter }) => {
+  }, async ({ pageId, propertySearch, valueSearch, classSearch, startAt, trigger, timeoutMs, stepsBefore, stepsAfter, neutralizeDebugger }) => {
     const { page } = getPage(pageId);
     if (!startAt && !trigger) {
       throw new Error("Pass a trigger that causes a DOM click, or startAt to start at a breakpoint");
@@ -618,6 +625,7 @@ export const registerTools = (server, ctx) => {
       }),
       toleranceWinBefore: stepsBefore,
       toleranceWinAfter: stepsAfter,
+      neutralizeDebugger,
       arm: startAt ? { type: "breakpoint", ...startAt } : { type: "click" },
     }, {
       trigger: trigger ? () => runTrigger(page, trigger) : undefined,

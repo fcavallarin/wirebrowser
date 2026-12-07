@@ -291,6 +291,87 @@ const tokenSearch = (id) => ({
     assert(pageEntry.debugger.isEnabled, "==", false);
   });
 
+  // neutralizeDebugger: on a page whose anti-debug spams `debugger` from fresh
+  // anonymous Function() scripts, blackboxing anonymous scripts (skipAnonymous)
+  // keeps the main thread alive while armed. Measured with a MessageChannel
+  // probe (not timer-throttled), with vs without the option.
+  await test("testBDHSNeutralizeDebugger", async () => {
+    await page.goto(`${BASE}/origin-trace.html?id=73&debugtrap=1`, { waitUntil: "networkidle0" });
+    await page.waitForSelector("#buy", { timeout: 5000 });
+
+    const installProbe = () => page.evaluate(() => {
+      if (window.__pc) { try { window.__pc.port1.onmessage = null; } catch { /* stale channel */ } }
+      window.__n = 0;
+      const ch = new MessageChannel();
+      window.__pc = ch;
+      ch.port1.onmessage = () => { window.__n++; ch.port2.postMessage(0); };
+      ch.port2.postMessage(0);
+    });
+    const readProbe = () => page.evaluate(() => window.__n);
+    const resetProbe = () => page.evaluate(() => { window.__n = 0; });
+
+    await installProbe();
+    await sleep(1500);
+    const baseline = await readProbe();
+
+    // Armed WITHOUT neutralizer: the anonymous `debugger` traps starve the thread.
+    await installProbe();
+    const resOff = await heapModule.runBDHS(
+      { pageId: "1", ...tokenSearch(73) },
+      { trigger: resetProbe, timeoutMs: 1800 }
+    );
+    const off = await readProbe();
+
+    // Armed WITH neutralizer: anonymous scripts blackboxed -> traps never pause.
+    await installProbe();
+    const resOn = await heapModule.runBDHS(
+      { pageId: "1", ...tokenSearch(73), neutralizeDebugger: true },
+      { trigger: resetProbe, timeoutMs: 1800 }
+    );
+    const on = await readProbe();
+
+    console.log(`[neutralizeDebugger] baseline=${baseline} off=${off} on=${on}`);
+    assert(resOff.status, "==", "timeout");
+    assert(resOn.status, "==", "timeout");
+    assert(off < baseline * 0.3, "==", true);   // trap starves the thread without it
+    assert(on > baseline * 0.6, "==", true);     // neutralizer keeps it alive (~baseline)
+    assert(heapModule.activeBDHS, "==", null);
+    assert(pageEntry.debugger.isEnabled, "==", false);
+  });
+
+  // The scan must COMPLETE and find the value even while anti-debug `debugger`
+  // traps keep firing during stepping: onPaused ignores those stray pauses
+  // (anonymous script, not our step/breakpoint) instead of letting them corrupt
+  // the scan. Without that, the scan stalls in a step/ambiguous loop.
+  // It must also keep the traps OUT of the result: they fire from fresh
+  // `new Function("debugger")` scripts, which are exposed with a synthetic
+  // "scriptId://<id>" URL, so the anonymity check must treat that prefix as
+  // anonymous -- otherwise the trap frames get pushed as scan steps and show up
+  // as noise frames in the result.
+  await test("testBDHSNeutralizeDebuggerScan", async () => {
+    await page.goto(`${BASE}/origin-trace.html?id=79&debugtrap=1`, { waitUntil: "networkidle0" });
+    await page.waitForSelector("#buy", { timeout: 5000 });
+    const res = await heapModule.runBDHS(
+      { pageId: "1", ...tokenSearch(79), neutralizeDebugger: true },
+      { trigger: () => page.click("#buy"), timeoutMs: 30000 }
+    );
+    if (res.status !== "found") {
+      console.log(JSON.stringify(res, null, 2));
+    }
+    assert(res.status, "==", "found");
+    assert(res.results.some(r => r.functionName === "handleBuy"), "==", true);
+    // No anti-debug trap frame leaked into the result (URL-less / "scriptId://").
+    const trapFrames = res.results.filter(
+      r => !r.file || String(r.file).startsWith("scriptId://")
+    );
+    if (trapFrames.length > 0) {
+      console.log("leaked trap frames:", JSON.stringify(trapFrames, null, 2));
+    }
+    assert(trapFrames.length, "==", 0);
+    assert(heapModule.activeBDHS, "==", null);
+    assert(pageEntry.debugger.isEnabled, "==", false);
+  });
+
   await test("testStartBDHSUIWiring", async () => {
     await page.goto(`${BASE}/origin-trace.html?id=33`, { waitUntil: "networkidle0" });
     await page.waitForSelector("#buy", { timeout: 5000 });
