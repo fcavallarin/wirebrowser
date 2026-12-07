@@ -397,6 +397,59 @@ import { log } from "console";
     });
   }
 
+  // initOnce() runs once at module load (top-level call in debuggable.js), not
+  // on the #btn click. It is the stand-in for init-time code (one-shot
+  // decoders, license/domain checks) that a normal arming (after load) misses.
+  async function testArmOnLoad() {
+    const INIT_LINE = 144; // `function initOnce()` in debuggable.js
+    const handlers = {
+      onLeave(ctx) { ctx.log(ctx.returnValue && ctx.returnValue.value); }
+    };
+
+    // Phase 1 (control): arm AFTER load, do not reload. The one-shot init call
+    // already ran during page load, so the hook never fires.
+    {
+      const logs = [];
+      addHook(INIT_LINE, handlers);
+      await dbgModule.startHooks(1, {
+        log: e => { logs.push(e.message); },
+        error: console.log,
+        warn: console.log
+      });
+      await sleep(500);
+      try {
+        assert(purgeLogs(logs).length, '==', 0);
+      } catch (e) {
+        console.log(red(`[testArmOnLoad:without] FAILED:`));
+        throw e;
+      }
+      await dbgModule.disableDebugger(1);
+      console.log(green(`[testArmOnLoad:without] PASSED (init-time call missed, as expected)`));
+    }
+
+    // Phase 2: arm with armOnLoad, then reload. Hooks are installed before the
+    // script runs, so the one-shot init call is caught at load.
+    {
+      const logs = [];
+      addHook(INIT_LINE, handlers);
+      await dbgModule.startHooks(1, {
+        log: e => { logs.push(e.message); },
+        error: console.log,
+        warn: console.log
+      }, { armOnLoad: true });
+      page.reload();
+      await sleep(2000);
+      try {
+        assert(purgeLogs(logs)[0], '==', '[leave] init-secret');
+      } catch (e) {
+        console.log(red(`[testArmOnLoad:with] FAILED:`));
+        throw e;
+      }
+      await dbgModule.disableDebugger(1);
+      console.log(green(`[testArmOnLoad:with] PASSED (init-time call caught at load)`));
+    }
+  }
+
 
   await testStepIntoAsync();
   await testStepOut();
@@ -410,6 +463,7 @@ import { log } from "console";
   await testSetReturnExpr();
   await testAt();
   await testSetVariableConst()
+  await testArmOnLoad()
   setTimeout(() => process.exit(0), 1000);
 
 })();
