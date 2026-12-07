@@ -692,8 +692,19 @@ declare global {
 
         /**
          * Arms all Hooks for the given page.
+         *
+         * With `{ armOnLoad: true }`, hooks are installed before the target
+         * script runs and re-armed on every (re)load (via a
+         * `beforeScriptExecution` instrumentation breakpoint). Use it to catch
+         * code that only runs once at page/module init — one-shot string
+         * decoders, license/domain checks, anti-debug installers — which a
+         * normal arming (after the script has already executed) would miss.
+         * Pair it with a reload/navigation so the target script runs again.
          */
-        startHooks(pageId: number | string): Promise<void>;
+        startHooks(
+          pageId: number | string,
+          options?: { armOnLoad?: boolean }
+        ): Promise<void>;
 
         /**
          * Disarms all Hooks.

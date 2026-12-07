@@ -189,6 +189,13 @@ class Debugger {
     });
   }
 
+  setBeforeScriptExecutionBreakpoint = async (enabled) => {
+    await this.enable();
+    await this.client.send(`Debugger.${enabled ? "set" : "remove"}InstrumentationBreakpoint`, {
+      "instrumentation": "beforeScriptExecution"
+    });
+  }
+
   removeBreakpoint = async (breakpointId) => {
     await this.client.send("Debugger.removeBreakpoint", {
       breakpointId
