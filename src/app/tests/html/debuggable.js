@@ -138,3 +138,10 @@ async function main() {
   //   realAsync(7)
   // ])
 }
+
+// Runs once at module load (top-level call), to exercise armOnLoad: a normal
+// arming after the page has loaded misses this call; armOnLoad + reload catches it.
+function initOnce() {
+  return "init-secret";
+}
+const INIT_RESULT = initOnce();
